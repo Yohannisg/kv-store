@@ -71,7 +71,7 @@ class Database:
         fixed = [('SET', 2), ('GET', 1), ('DEL', 1), ('EXISTS', 1),
                  ('EXPIRE', 2), ('TTL', 1), ('RANGE', 2), ('BEGIN', 0),
                  ('COMMIT', 0), ('ABORT', 0), ('HSET', 3), ('HGET', 2),
-                 ('HGETALL', 1), ('LPUSH', 2), ('RPUSH', 2), ('LRANGE', 3),
+                 ('HGETALL', 1), ('LPUSH', 2), ('RPUSH', 2), ('LRANGE', 3), ('LPOP', 1), ('RPOP', 1),
                  ('INCR', 1), ('DECR', 1), ('FLUSHDB', 0), ('EXIT', 0)]
         for name, count in fixed:
             if cmd == name and len(a) != count:
@@ -80,7 +80,7 @@ class Database:
             self.put(a[0], 'string', a[1])
             return 'OK'
         if cmd == 'GET':
-            return self.typed(a[0], 'string', '(nil)')[0]
+            return self.typed(a[0], 'string', '')[0]
         if cmd == 'EXISTS':
             return str(int(self.get(a[0]) is not None))
         if cmd == 'DEL':
@@ -96,7 +96,7 @@ class Database:
         if cmd == 'MGET':
             if not a:
                 raise ValueError('expected keys')
-            return ' '.join(self.typed(k, 'string', '(nil)')[0] for k in a)
+            return '\n'.join(self.typed(k, 'string', 'nil')[0] for k in a)
         if cmd == 'EXPIRE':
             seconds = int(a[1])
             row = self.get(a[0])
@@ -113,8 +113,16 @@ class Database:
                 return '-2'
             return '-1' if row[3] is None else str(max(0, math.ceil(row[3] - time.time())))
         if cmd == 'RANGE':
-            return ' '.join(sorted(r[0] for r in self.rows
-                                   if a[0] <= r[0] <= a[1] and self.get(r[0])))
+            lower, upper = a
+            lower = lower.strip('"')
+            upper = upper.strip('"')
+            keys = sorted(
+                r[0] for r in self.rows
+                if self.get(r[0]) is not None
+                and (not lower or r[0] >= lower)
+                and (not upper or r[0] <= upper)
+            )
+            return '\n'.join(keys + ['END'])
         if cmd == 'BEGIN':
             if self.pending is not None:
                 raise ValueError('transaction already active')
@@ -154,13 +162,20 @@ class Database:
                 values.append(a[1])
             self.put(a[0], 'list', values, expiry)
             return str(len(values))
+        if cmd in ('LPOP', 'RPOP'):
+            values, expiry = self.typed(a[0], 'list', [])
+            if not values:
+                return 'nil'
+            value = values.pop(0 if cmd == 'LPOP' else -1)
+            self.put(a[0], 'list', values, expiry)
+            return value
         if cmd == 'LRANGE':
             values, _ = self.typed(a[0], 'list', [])
             start, stop = int(a[1]), int(a[2])
             n = len(values)
             start = max(0, start + n if start < 0 else start)
             stop = stop + n if stop < 0 else stop
-            return ' '.join(values[start:stop + 1]) if stop >= start else ''
+            return '\n'.join(values[start:stop + 1]) if stop >= start else ''
         if cmd in ('INCR', 'DECR'):
             value, expiry = self.typed(a[0], 'string', '0')
             value = str(int(value) + (1 if cmd == 'INCR' else -1))
